@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Happy Birthday Reem - Pro Particle System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #020202; color: white; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; }
+        
+        /* Pro UI Overlay */
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; }
+        h1 { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 1px; text-shadow: 0 0 15px rgba(255,255,255,0.7); }
+        .badge { display: inline-block; background: #ff0055; color: white; font-size: 12px; font-weight: bold; padding: 3px 8px; border-radius: 12px; vertical-align: middle; margin-left: 10px; }
+        
+        #instructions {
+            margin-top: 15px;
+            background: rgba(10, 10, 15, 0.6);
+            backdrop-filter: blur(8px);
+            padding: 15px 20px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            max-width: 350px;
+        }
+        .instruction-group { margin-bottom: 10px; }
+        .instruction-group:last-child { margin-bottom: 0; }
+        .control-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #aaa; margin-bottom: 4px; }
+        .control-detail { font-size: 13px; margin: 2px 0; color: #eee; }
+        
+        /* Loading Screen */
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; background: rgba(0,0,0,0.8); padding: 20px 40px; border-radius: 30px; border: 1px solid rgba(255,255,255,0.2); z-index: 30; transition: opacity 0.5s; }
+
+        /* Camera Feed in Corner */
+        #video-element { 
+            display: block;
+            position: absolute; 
+            bottom: 30px; 
+            right: 30px; 
+            width: 240px; 
+            height: 180px; 
+            border-radius: 16px; 
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+            object-fit: cover; 
+            transform: scaleX(-1); /* Mirror effect */
+            z-index: 20;
+            background: #111;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+    <div id="ui">
+        <h1>Shape: <span id="statusText" style="color:#00ffff;">Loading...</span> <span class="badge" id="inputMode">INITIALIZING</span></h1>
+        
+        <div id="instructions">
+            <div class="instruction-group">
+                <div class="control-title">✋ Gesture Controls (Active when hand visible)</div>
+                <div class="control-detail">• <b>Move Hand:</b> Rotate camera</div>
+                <div class="control-detail">• <b>Pinch Fingers:</b> Next shape</div>
+                <div class="control-detail">• <b>Open/Close Fingers:</b> Expand/Contract particles</div>
+            </div>
+            <div class="instruction-group" style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 10px;">
+                <div class="control-title">🖱️ Mouse Controls (Fallback)</div>
+                <div class="control-detail">• <b>Move Mouse:</b> Rotate camera</div>
+                <div class="control-detail">• <b>Left Click:</b> Next shape</div>
+                <div class="control-detail">• <b>Scroll Wheel:</b> Expand/Contract particles</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="loading">Initializing Neural Networks... Please allow camera access.</div>
+    <video id="video-element" autoplay playsinline></video>
+    <div id="canvas-container"></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // --- 1. CONFIGURATION ---
+        const PARTICLE_COUNT = 15000;
+        const SHAPES = ['Sphere', 'Heart', 'Text', 'Saturn', 'Flower', 'Fireworks'];
+        const COLORS = [0x00ffff, 0xff0055, 0xffd700, 0xffaa00, 0xff66ff, 0xffffff];
+        let currentShapeIndex = 0;
+        
+        // --- 2. THREE.JS & POST-PROCESSING SETUP ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x020202, 0.003);
+        
+        const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 160;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.ReinhardToneMapping; // Better for bloom
+        container.appendChild(renderer.domElement);
+
+        // Bloom Post-Processing
+        const renderScene = new RenderPass(scene, camera);
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.1;
+        bloomPass.strength = 1.2; // Intensity of the glow
+        bloomPass.radius = 0.5;
+
+        const composer = new EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        // --- 3. PARTICLE SYSTEM & SHAPE GENERATION ---
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const targetPositions = []; 
+        
+        function addTargetShape(shapeData) { targetPositions.push(shapeData); }
+
+        // [Shape 0: Sphere]
+        const spherePos = new Float32Array(PARTICLE_COUNT * 3);
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const phi = Math.acos( -1 + ( 2 * i ) / PARTICLE_COUNT );
+            const theta = Math.sqrt( PARTICLE_COUNT * Math.PI ) * phi;
+            spherePos[i*3] = 50 * Math.cos(theta) * Math.sin(phi);
+            spherePos[i*3+1] = 50 * Math.sin(theta) * Math.sin(phi);
+            spherePos[i*3+2] = 50 * Math.cos(phi);
+        }
+        addTargetShape(spherePos);
+
+        // [Shape 1: Heart]
+        const heartPos = new Float32Array(PARTICLE_COUNT * 3);
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const t = Math.random() * Math.PI * 2;
+            const r = Math.random() * 2 + 1;
+            const x = 16 * Math.pow(Math.sin(t), 3);
+            const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+            heartPos[i*3] = x * 3.5 + (Math.random()-0.5)*r;
+            heartPos[i*3+1] = y * 3.5 + (Math.random()-0.5)*r;
+            heartPos[i*3+2] = (Math.random()-0.5) * 10;
+        }
+        addTargetShape(heartPos);
+
+        // [Shape 2: Text]
+        const textPos = new Float32Array(PARTICLE_COUNT * 3);
+        const ctx2d = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+        ctx2d.canvas.width = 800; ctx2d.canvas.height = 200;
+        ctx2d.fillStyle = 'black'; ctx2d.fillRect(0,0,800,200);
+        ctx2d.fillStyle = 'white';
+        ctx2d.font = 'bold 50px sans-serif'; ctx2d.textAlign = 'center';
+        ctx2d.fillText('Happy Birthday', 400, 80);
+        ctx2d.font = 'bold 60px serif'; ctx2d.fillText('My Reem ❤️', 400, 150);
+        
+        const imgData = ctx2d.getImageData(0,0,800,200).data;
+        const textPoints = [];
+        for(let y=0; y<200; y+=2) {
+            for(let x=0; x<800; x+=2) {
+                if(imgData[(y*800+x)*4] > 128) textPoints.push({x: x - 400, y: -(y - 100)});
+            }
+        }
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const pt = textPoints[i % textPoints.length];
+            textPos[i*3] = pt.x * 0.45 + (Math.random()-0.5)*2;
+            textPos[i*3+1] = pt.y * 0.45 + (Math.random()-0.5)*2;
+            textPos[i*3+2] = (Math.random()-0.5) * 5;
+        }
+        addTargetShape(textPos);
+
+        // [Shape 3: Saturn]
+        const saturnPos = new Float32Array(PARTICLE_COUNT * 3);
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            if (i < PARTICLE_COUNT * 0.4) {
+                const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.4));
+                const theta = Math.sqrt((PARTICLE_COUNT*0.4) * Math.PI) * phi;
+                saturnPos[i*3] = 25 * Math.cos(theta) * Math.sin(phi);
+                saturnPos[i*3+1] = 25 * Math.sin(theta) * Math.sin(phi);
+                saturnPos[i*3+2] = 25 * Math.cos(phi);
+            } else {
+                const angle = Math.random() * Math.PI * 2;
+                const radius = 35 + Math.random() * 40;
+                saturnPos[i*3] = Math.cos(angle) * radius;
+                saturnPos[i*3+1] = (Math.random() - 0.5) * 1.5; 
+                saturnPos[i*3+2] = Math.sin(angle) * radius;
+            }
+        }
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const x = saturnPos[i*3], y = saturnPos[i*3+1], z = saturnPos[i*3+2];
+            saturnPos[i*3+1] = y * Math.cos(0.4) - z * Math.sin(0.4);
+            saturnPos[i*3+2] = y * Math.sin(0.4) + z * Math.cos(0.4);
+        }
+        addTargetShape(saturnPos);
+
+        // [Shape 4: Flower]
+        const flowerPos = new Float32Array(PARTICLE_COUNT * 3);
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const theta = Math.random() * Math.PI * 2;
+            const r = Math.random() * 45;
+            const petal = 18 * Math.sin(5 * theta); 
+            flowerPos[i*3] = (r + petal) * Math.cos(theta);
+            flowerPos[i*3+1] = (r + petal) * Math.sin(theta);
+            flowerPos[i*3+2] = (Math.random() - 0.5) * 6;
+        }
+        addTargetShape(flowerPos);
+
+        // [Shape 5: Fireworks]
+        const fireworkPos = new Float32Array(PARTICLE_COUNT * 3);
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const u = Math.random(), v = Math.random();
+            const theta = u * 2.0 * Math.PI, phi = Math.acos(2.0 * v - 1.0);
+            const r = Math.random() * 90; 
+            fireworkPos[i*3] = r * Math.sin(phi) * Math.cos(theta);
+            fireworkPos[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+            fireworkPos[i*3+2] = r * Math.cos(phi);
+        }
+        addTargetShape(fireworkPos);
+
+        // Initialize points
+        for(let i=0; i<PARTICLE_COUNT*3; i++) positions[i] = targetPositions[0][i];
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+        // Create a circular texture for smoother, more professional particles
+        const canvas = document.createElement('canvas');
+        canvas.width = 32; canvas.height = 32;
+        const context = canvas.getContext('2d');
+        const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+        gradient.addColorStop(0, 'rgba(255,255,255,1)');
+        gradient.addColorStop(1, 'rgba(255,255,255,0)');
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, 32, 32);
+        const particleTexture = new THREE.CanvasTexture(canvas);
+
+        const material = new THREE.PointsMaterial({
+            size: 2.0,
+            color: COLORS[0],
+            transparent: true,
+            opacity: 0.9,
+            map: particleTexture,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- 4. INPUT MANAGEMENT (HAND + MOUSE) ---
+        let inputState = {
+            x: 0, y: 0, 
+            expansion: 1, 
+            isPinching: false,
+            lastHandTime: 0
+        };
+
+        const modeBadge = document.getElementById('inputMode');
+        const statusText = document.getElementById('statusText');
+        const loadingScreen = document.getElementById('loading');
+        statusText.innerText = SHAPES[currentShapeIndex];
+
+        // --> MOUSE CONTROLS
+        let mouseExpansionTarget = 1;
+        window.addEventListener('mousemove', (e) => {
+            if (Date.now() - inputState.lastHandTime > 1000) {
+                // Only use mouse if hand hasn't been seen for 1 second
+                inputState.x = (e.clientX / window.innerWidth) * 2 - 1;
+                inputState.y = -(e.clientY / window.innerHeight) * 2 + 1;
+                modeBadge.innerText = 'MOUSE MODE';
+                modeBadge.style.background = '#444';
+            }
+        });
+
+        window.addEventListener('mousedown', (e) => {
+            if (e.button === 0 && Date.now() - inputState.lastHandTime > 1000) {
+                changeShape();
+            }
+        });
+
+        window.addEventListener('wheel', (e) => {
+            if (Date.now() - inputState.lastHandTime > 1000) {
+                mouseExpansionTarget += e.deltaY * 0.002;
+                mouseExpansionTarget = Math.max(0.5, Math.min(mouseExpansionTarget, 3.5));
+                inputState.expansion = mouseExpansionTarget;
+            }
+        });
+
+        // --> HAND TRACKING
+        const videoElement = document.getElementById('video-element');
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        
+        hands.setOptions({
+            maxNumHands: 1, modelComplexity: 1,
+            minDetectionConfidence: 0.7, minTrackingConfidence: 0.7
+        });
+
+        hands.onResults((results) => {
+            loadingScreen.style.opacity = '0';
+            setTimeout(() => loadingScreen.style.display = 'none', 500);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                inputState.lastHandTime = Date.now();
+                modeBadge.innerText = 'HAND TRACKING ACTIVE';
+                modeBadge.style.background = '#00cc66';
+
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Track hand center
+                inputState.x = (landmarks[9].x - 0.5) * 2; 
+                inputState.y = -(landmarks[9].y - 0.5) * 2; 
+
+                // Calculate pinch distance
+                const dx = landmarks[8].x - landmarks[4].x;
+                const dy = landmarks[8].y - landmarks[4].y;
+                const dz = landmarks[8].z - landmarks[4].z;
+                const distance = Math.sqrt(dx*dx + dy*dy + dz*dz);
+                
+                inputState.expansion = Math.max(0.5, distance * 6);
+
+                // Detect pinch to change shape
+                if (distance < 0.05 && !inputState.isPinching) {
+                    inputState.isPinching = true;
+                    changeShape();
+                } else if (distance > 0.08) {
+                    inputState.isPinching = false;
+                }
+            }
+        });
+
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 480, height: 360
+        });
+        cameraFeed.start();
+
+        // --- 5. ANIMATION & RENDER LOGIC ---
+        function changeShape() {
+            currentShapeIndex = (currentShapeIndex + 1) % SHAPES.length;
+            const targetColor = new THREE.Color(COLORS[currentShapeIndex]);
+            material.color = targetColor;
+            statusText.innerText = SHAPES[currentShapeIndex];
+            statusText.style.color = '#' + targetColor.getHexString();
+        }
+
+        const clock = new THREE.Clock();
+        let currentExp = 1;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+
+            // Smoothly interpolate rotation and expansion based on active input
+            particles.rotation.y = THREE.MathUtils.lerp(particles.rotation.y, inputState.x * Math.PI, 0.05);
+            particles.rotation.x = THREE.MathUtils.lerp(particles.rotation.x, -inputState.y * Math.PI, 0.05);
+            particles.rotation.y += 0.002; // Idle spin
+
+            currentExp = THREE.MathUtils.lerp(currentExp, inputState.expansion, 0.1);
+
+            // Morph positions
+            const positionsArray = geometry.attributes.position.array;
+            const targetArray = targetPositions[currentShapeIndex];
+
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                const ix = i * 3, iy = i * 3 + 1, iz = i * 3 + 2;
+                const wobble = Math.sin(time * 3 + i) * Math.max(0, currentExp - 1) * 2;
+
+                positionsArray[ix] = THREE.MathUtils.lerp(positionsArray[ix], targetArray[ix] * currentExp + wobble, 0.05);
+                positionsArray[iy] = THREE.MathUtils.lerp(positionsArray[iy], targetArray[iy] * currentExp + wobble, 0.05);
+                positionsArray[iz] = THREE.MathUtils.lerp(positionsArray[iz], targetArray[iz] * currentExp + wobble, 0.05);
+            }
+            geometry.attributes.position.needsUpdate = true;
+
+            // Use Composer instead of Renderer for the Bloom effect
+            composer.render();
+        }
+        
+        animate();
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
